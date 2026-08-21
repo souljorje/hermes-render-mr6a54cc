@@ -5,6 +5,7 @@ Deploy [Hermes Agent](https://github.com/NousResearch/hermes-agent) (the self-im
 - The [Render MCP server](https://render.com/docs/mcp-server) registered in `config.yaml` at boot, so MCP tools appear as `mcp_render_list_services`, `mcp_render_get_metrics`, `mcp_render_list_logs`, etc. The agent gets the full MCP tool catalog that your API key can use.
 - The official [render-oss/skills](https://github.com/render-oss/skills) bundle (22 Render skills) pinned at a commit and exposed via `skills.external_dirs`.
 - A `render-on-hermes` overlay skill that tells the agent the MCP server is already wired up, that the CLI is not installed, and how to behave when an upstream skill expects either.
+- [Ox Alpha](https://openrouter.ai/stealth/ox-alpha) preselected for fresh installs through OpenRouter, with its 1M-token context window and a long-reasoning timeout configured.
 
 [![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy-template/api/github/start?template_repo=hermes-render)
 
@@ -58,7 +59,7 @@ The `Dockerfile` adds two layers on top of `nousresearch/hermes-agent`:
 | Render skill bundle | `/opt/render-tools/skills-upstream/` | [render-oss/skills](https://github.com/render-oss/skills) tarball | `RENDER_SKILLS_REF` ARG (commit SHA) |
 | Hermes-on-Render overlay | `/opt/render-tools/skills-local/` | [`./skills/`](./skills) in this repo | This repo's commits |
 
-On every boot, [`scripts/bootstrap.sh`](scripts/bootstrap.sh) runs an idempotent patcher ([`scripts/patch-config.py`](scripts/patch-config.py)) that adds two entries to `/opt/data/config.yaml` if they're missing:
+On every boot, [`scripts/bootstrap.sh`](scripts/bootstrap.sh) runs an idempotent patcher ([`scripts/patch-config.py`](scripts/patch-config.py)) that adds Render integration and Ox Alpha defaults to `/opt/data/config.yaml` if they're missing:
 
 ```yaml
 mcp_servers:
@@ -71,9 +72,21 @@ skills:
   external_dirs:
     - /opt/render-tools/skills-local
     - /opt/render-tools/skills-upstream
+
+model:
+  default: stealth/ox-alpha
+  provider: openrouter
+  base_url: https://openrouter.ai/api/v1
+  context_length: 1048576
+
+providers:
+  openrouter:
+    models:
+      stealth/ox-alpha:
+        stale_timeout_seconds: 300
 ```
 
-The patcher is **insert-only**: it never overwrites edits you make from the dashboard. The `${RENDER_MCP_API_KEY}` placeholder is resolved lazily at gateway startup, so you can rotate the key from Render's **Environment** tab without rebuilding the image — just restart the service.
+The patcher is **insert-only**: it never overwrites edits you make from the dashboard. Ox Alpha becomes the default only when no model configuration exists. The `${RENDER_MCP_API_KEY}` placeholder is resolved lazily at gateway startup, so you can rotate the key from Render's **Environment** tab without rebuilding the image — just restart the service.
 
 > **Why `RENDER_MCP_API_KEY` and not `RENDER_API_KEY`?** The standard name is what the `render` CLI looks for. We deliberately don't ship the CLI in this image (see **Security: agent capabilities**). This is still a normal Render API key with the permissions of the user who created it. The nonstandard env var name avoids accidental CLI auto-auth if you later install the CLI manually. Name your CLI key separately.
 
@@ -81,7 +94,7 @@ The patcher is **insert-only**: it never overwrites edits you make from the dash
 
 You need:
 
-- **An LLM provider API key.** [OpenRouter](https://openrouter.ai/keys) is the easiest because it routes to most providers behind a single key. Direct keys for Anthropic, OpenAI, Google, or Hugging Face also work.
+- **An LLM provider API key.** Fresh installs select [Ox Alpha](https://openrouter.ai/stealth/ox-alpha), so use an [OpenRouter key](https://openrouter.ai/keys) for the default setup. Direct keys for Anthropic, OpenAI, Google, or Hugging Face also work after selecting a matching model.
 - **A Render account** with at least the `standard` plan ($25/month at time of writing). The free plan can't run this image; the `standard` plan has the memory headroom Hermes needs.
 
 Optional, depending on which channels you want Hermes to listen on:
@@ -132,11 +145,11 @@ The Blueprint deliberately keeps the env-var surface tiny. All provider keys, to
 
 Walk through these tabs in order:
 
-1. **API Keys**. Paste a key for at least one LLM provider. Pick one:
-   - `OPENROUTER_API_KEY` from [openrouter.ai/keys](https://openrouter.ai/keys) routes to most providers behind a single key
+1. **API Keys**. Paste a key for at least one LLM provider. For the preselected model, use:
+   - `OPENROUTER_API_KEY` from [openrouter.ai/keys](https://openrouter.ai/keys) for `stealth/ox-alpha`
    - `ANTHROPIC_API_KEY` from [console.anthropic.com](https://console.anthropic.com) for Claude models direct
    - `OPENAI_API_KEY`, `GOOGLE_API_KEY`, `HF_TOKEN`, etc. for the others
-2. **Config**. Set the `model` field at the top of the list. The upstream image's default is `anthropic/claude-opus-4.6`, which works as soon as you've set `ANTHROPIC_API_KEY`. Otherwise pick a model your provider supports (for example, `anthropic/claude-sonnet-4.6` for Anthropic, or any OpenRouter model ID like `openai/gpt-5.5`).
+2. **Config**. Fresh installs already use `stealth/ox-alpha` through OpenRouter. Keep it, or select a model matching another configured provider (for example, `anthropic/claude-sonnet-4.6` for Anthropic, or another OpenRouter model ID like `openai/gpt-5.5`). Existing deployments retain their current model configuration.
 3. **Status**. Confirm the gateway is running and the model is reachable. The "Connected platforms" list will be empty until you add a chat platform.
 4. **API Keys** again, optionally. If you want a chat gateway, add the matching tokens: `TELEGRAM_BOT_TOKEN`, `DISCORD_BOT_TOKEN`, `SLACK_BOT_TOKEN` + `SLACK_APP_TOKEN`, etc. Use the **Restart gateway** button on the Status tab so the new tokens are picked up.
 
@@ -346,7 +359,7 @@ What it deliberately doesn't do:
 - **It doesn't install the `render` CLI.** MCP is the supported in-container Render integration. Install the CLI only as a deliberate operator choice.
 - It doesn't try to add authentication on top of the dashboard. Use an auth gateway, private network path, or another access-control layer you trust.
 - It doesn't enable the OpenAI-compatible API server. Flip `API_SERVER_ENABLED=true` and supply `API_SERVER_KEY` if you need it.
-- It doesn't ship a default model. Hermes' upstream default is set in `config.yaml`, which lives on disk and is owner-configurable from the dashboard.
+- It doesn't lock the model. Fresh installs default to `stealth/ox-alpha`; existing deployments and later dashboard edits are preserved.
 - It doesn't configure browser automation tweaks (`--shm-size`, GPU access). Those need an instance type with more RAM, not extra Render config.
 - It doesn't fork or modify the upstream `render-oss/skills` content. The overlay in `skills/render-on-hermes/` is the only Hermes-specific addition; everything else is the canonical Render skill bundle.
 

@@ -25,3 +25,55 @@ class PatchConfigTests(unittest.TestCase):
         render_entry = patch_config._render_entry()
 
         self.assertNotIn("tools", render_entry)
+
+    def test_ox_alpha_is_selected_for_fresh_config(self):
+        patch_config = load_patch_config()
+        config = {}
+
+        changed = patch_config.ensure_ox_alpha_model(config)
+
+        self.assertTrue(changed)
+        self.assertEqual(
+            config["model"],
+            {
+                "default": "stealth/ox-alpha",
+                "provider": "openrouter",
+                "base_url": "https://openrouter.ai/api/v1",
+                "context_length": 1_048_576,
+            },
+        )
+
+    def test_existing_model_config_is_preserved(self):
+        patch_config = load_patch_config()
+        existing = {"default": "anthropic/claude-sonnet-4.6"}
+        config = {"model": existing.copy()}
+
+        changed = patch_config.ensure_ox_alpha_model(config)
+
+        self.assertFalse(changed)
+        self.assertEqual(config["model"], existing)
+
+    def test_ox_alpha_timeout_is_inserted_without_replacing_existing_values(self):
+        patch_config = load_patch_config()
+        config = {}
+
+        changed = patch_config.ensure_ox_alpha_timeout(config)
+
+        self.assertTrue(changed)
+        self.assertEqual(
+            config["providers"]["openrouter"]["models"]["stealth/ox-alpha"],
+            {"stale_timeout_seconds": 300},
+        )
+
+        config["providers"]["openrouter"]["models"]["stealth/ox-alpha"][
+            "stale_timeout_seconds"
+        ] = 600
+        changed_again = patch_config.ensure_ox_alpha_timeout(config)
+
+        self.assertFalse(changed_again)
+        self.assertEqual(
+            config["providers"]["openrouter"]["models"]["stealth/ox-alpha"][
+                "stale_timeout_seconds"
+            ],
+            600,
+        )
